@@ -39,42 +39,41 @@ const dbUrl =
     : null;
 const sessionSecret = process.env.SECRET || "namastestay-insecure-dev-secret";
 
-if (dbUrl) {
-  mongoose
-    .connect(dbUrl, { serverSelectionTimeoutMS: 10000 })
-    .then(() => {
-      console.log("connected to DB");
-    })
-    .catch((err) => {
-      console.log("DB connection error", err.message);
-    });
-} else {
-  console.warn(
-    "[NamasteStay] ATLASDB_URL/MONGODB_URI missing or not a valid " +
-      "mongodb:// URL — starting without a database. " +
-      "Set a real Atlas connection string in the Render dashboard " +
-      "(Environment tab), then redeploy."
-  );
-}
-
-// View engine setup
-app.set("view engine", "ejs");
-app.set("views", path.join(__dirname, "views"));
-app.set("layout", "layouts/boilerplate");
-
-// Middleware (correct order)
-app.use(expressLayouts);
-app.use(express.static(path.join(__dirname, "public")));
-app.use(express.urlencoded({ extended: true }));
-app.use(methodOverride("_method"));
-
-// Only use the Mongo session store with a valid DB URL, and never let
-// store construction kill the process.
-let store;
-if (dbUrl) {
+// Connect BEFORE creating the Mongo session store. connect-mongo opens
+// its own MongoClient connection; if the Atlas host does not resolve
+// (cluster deleted/paused -> querySrv ENOTFOUND) that promise rejects
+// unhandled and Node crashes the whole process, even though the
+// mongoose.connect() rejection above was caught. So: prove the DB is
+// reachable first, reuse that client for sessions, and fall back to
+// in-memory sessions (app stays up, /healthz green) when it is not.
+async function connectDb() {
+  if (!dbUrl) {
+    console.warn(
+      "[NamasteStay] ATLASDB_URL/MONGODB_URI missing or not a valid " +
+        "mongodb:// URL — starting without a database. " +
+        "Set a real Atlas connection string in the Render dashboard " +
+        "(Environment tab), then redeploy."
+    );
+    return undefined;
+  }
   try {
-    store = MongoStore.create({
-      mongoUrl: dbUrl,
+    await mongoose.connect(dbUrl, { serverSelectionTimeoutMS: 5000 });
+    console.log("connected to DB");
+  } catch (err) {
+    console.error("DB connection error:", err.message);
+    console.warn(
+      "[NamasteStay] Database unreachable (Atlas cluster may be " +
+        "deleted or paused). Starting WITHOUT a database so the " +
+        "deploy stays up; listings/login will fail until a working " +
+        "ATLASDB_URL is set in Render and the service redeploys."
+    );
+    // Fail queries fast instead of buffering them for 10s per request.
+    mongoose.set("bufferCommands", false);
+    return undefined;
+  }
+  try {
+    const store = MongoStore.create({
+      clientPromise: Promise.resolve(mongoose.connection.getClient()),
       crypto: {
         secret: sessionSecret,
       },
@@ -83,58 +82,84 @@ if (dbUrl) {
     store.on("error", (err) => {
       console.log("ERROR IN MONGO SESSION STORE", err.message);
     });
+    return store;
   } catch (err) {
     console.log("Mongo session store disabled:", err.message);
-    store = undefined;
+    return undefined;
   }
 }
 
-const sessionOptions = {
-  store,
-  secret: sessionSecret,
-  resave: false,
-  saveUninitialized: true,
-  cookie: {
-    expires: Date.now() + 7 * 24 * 60 * 60 * 1000,
-    maxAge: 7 * 24 * 60 * 60 * 1000,
-    httpOnly: true,
-  },
-};
-
-app.use(session(sessionOptions));
-app.use(flash());
-app.use(passport.initialize());
-app.use(passport.session());
-passport.use(new LocalStrategy(User.authenticate()));
-
-passport.serializeUser(User.serializeUser());
-passport.deserializeUser(User.deserializeUser());
-
-app.use((req, res, next) => {
-  res.locals.success = req.flash("success");
-  res.locals.error = req.flash("error");
-  res.locals.currUser = req.user;
-  next();
+// Last-resort guard: a stray rejected promise from a DB/driver
+// background task must log, not take the whole site down.
+process.on("unhandledRejection", (err) => {
+  console.error("Unhandled rejection (kept alive):", err && err.message);
 });
 
-app.get("/", (req, res) => {
-  res.redirect("/listings");
-});
+async function start() {
+  const store = await connectDb();
 
-app.use("/listings", listings);
-app.use("/listings/:id/reviews", reviews);
-app.use("/", userRouter);
-app.all("*", (req, res, next) => {
-  next(new ExpressError(404, "Page Not FOUND"));
-});
+  // View engine setup
+  app.set("view engine", "ejs");
+  app.set("views", path.join(__dirname, "views"));
+  app.set("layout", "layouts/boilerplate");
 
-app.use((err, req, res, next) => {
-  let { statusCode = 500, message = "Something went wrong" } = err;
-  res.status(statusCode).render("error.ejs", { message });
-});
+  // Middleware (correct order)
+  app.use(expressLayouts);
+  app.use(express.static(path.join(__dirname, "public")));
+  app.use(express.urlencoded({ extended: true }));
+  app.use(methodOverride("_method"));
 
-// Render assigns the port via PORT and routes to 0.0.0.0.
-const port = process.env.PORT || 8080;
-app.listen(port, "0.0.0.0", () => {
-  console.log(`Server listening on port ${port}`);
+  const sessionOptions = {
+    store,
+    secret: sessionSecret,
+    resave: false,
+    saveUninitialized: true,
+    cookie: {
+      expires: Date.now() + 7 * 24 * 60 * 60 * 1000,
+      maxAge: 7 * 24 * 60 * 60 * 1000,
+      httpOnly: true,
+    },
+  };
+
+  app.use(session(sessionOptions));
+  app.use(flash());
+  app.use(passport.initialize());
+  app.use(passport.session());
+  passport.use(new LocalStrategy(User.authenticate()));
+
+  passport.serializeUser(User.serializeUser());
+  passport.deserializeUser(User.deserializeUser());
+
+  app.use((req, res, next) => {
+    res.locals.success = req.flash("success");
+    res.locals.error = req.flash("error");
+    res.locals.currUser = req.user;
+    next();
+  });
+
+  app.get("/", (req, res) => {
+    res.redirect("/listings");
+  });
+
+  app.use("/listings", listings);
+  app.use("/listings/:id/reviews", reviews);
+  app.use("/", userRouter);
+  app.all("*", (req, res, next) => {
+    next(new ExpressError(404, "Page Not FOUND"));
+  });
+
+  app.use((err, req, res, next) => {
+    let { statusCode = 500, message = "Something went wrong" } = err;
+    res.status(statusCode).render("error.ejs", { message });
+  });
+
+  // Render assigns the port via PORT and routes to 0.0.0.0.
+  const port = process.env.PORT || 8080;
+  app.listen(port, "0.0.0.0", () => {
+    console.log(`Server listening on port ${port}`);
+  });
+}
+
+start().catch((err) => {
+  console.error("Startup error:", err);
 });
