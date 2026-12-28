@@ -2,17 +2,21 @@ services:
   - type: web
     name: namastestay
     env: node
-    buildCommand: npm install
+    plan: free
+    buildCommand: npm ci --omit=dev
     startCommand: node app.js
+    healthCheckPath: /healthz
     envVars:
       - key: NODE_ENV
         value: production
-      - key: PORT
-        value: 8080
-      # You will need to provide your MongoDB Atlas connection string in the Render dashboard
-      - key: MONGODB_URI
+      - key: USE_CLOUDINARY
+        value: "true"
+      # MongoDB Atlas connection string (app.js reads ATLASDB_URL;
+      # MONGODB_URI is also accepted as a fallback in code).
+      # Set the real value in the Render dashboard.
+      - key: ATLASDB_URL
         sync: false
-      # You will need to provide a secret key for session management
+      # Session secret — set the real value in the Render dashboard.
       - key: SECRET
         sync: false
       - key: CLOUD_NAME
