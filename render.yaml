@@ -3,12 +3,16 @@ services:
     name: namastestay
     env: node
     plan: free
-    buildCommand: npm ci --omit=dev
+    # npm install (not ci): ci hard-fails the whole deploy if
+    # package-lock.json drifts out of sync with package.json.
+    buildCommand: npm install --omit=dev
     startCommand: node app.js
     healthCheckPath: /healthz
     envVars:
       - key: NODE_ENV
         value: production
+      - key: NODE_VERSION
+        value: "20"
       - key: USE_CLOUDINARY
         value: "true"
       # MongoDB Atlas connection string (app.js reads ATLASDB_URL;

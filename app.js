@@ -5,6 +5,15 @@ if (process.env.NODE_ENV != "production") {
 
 const express = require("express");
 const app = express();
+
+// Render health check FIRST — before DB, session, passport or any
+// middleware that can hang/fail when env vars are missing or wrong.
+// If this route is behind the Mongo session store, a bad ATLASDB_URL
+// makes every health check fail and Render marks the deploy failed.
+app.get("/healthz", (req, res) => {
+  res.status(200).send("ok");
+});
+
 const mongoose = require("mongoose");
 const methodOverride = require("method-override");
 const ExpressError = require("./utils/ExpressError.js");
@@ -19,25 +28,32 @@ const LocalStrategy = require("passport-local");
 const User = require("./models/user.js");
 const userRouter = require("./routes/user.js");
 
-// Render blueprint historically used MONGODB_URI while the app read
-// ATLASDB_URL, so the deployed service booted with no DB URL and crashed.
-// Accept both names.
-const dbUrl = process.env.ATLASDB_URL || process.env.MONGODB_URI;
+// Accept both env names (Render blueprint historically used MONGODB_URI).
+// Only trust values that actually look like a Mongo connection string —
+// a placeholder like "mongodb+srv://<username>:..." or a stray value
+// must not crash boot or poison the session store.
+const rawDbUrl = (process.env.ATLASDB_URL || process.env.MONGODB_URI || "").trim();
+const dbUrl =
+  /^mongodb(\+srv)?:\/\//.test(rawDbUrl) && !rawDbUrl.includes("<")
+    ? rawDbUrl
+    : null;
 const sessionSecret = process.env.SECRET || "namastestay-insecure-dev-secret";
 
 if (dbUrl) {
   mongoose
-    .connect(dbUrl)
+    .connect(dbUrl, { serverSelectionTimeoutMS: 10000 })
     .then(() => {
       console.log("connected to DB");
     })
     .catch((err) => {
-      console.log("DB connection error", err);
+      console.log("DB connection error", err.message);
     });
 } else {
   console.warn(
-    "[NamasteStay] ATLASDB_URL/MONGODB_URI not set — starting without a database. " +
-      "Set ATLASDB_URL in the Render dashboard."
+    "[NamasteStay] ATLASDB_URL/MONGODB_URI missing or not a valid " +
+      "mongodb:// URL — starting without a database. " +
+      "Set a real Atlas connection string in the Render dashboard " +
+      "(Environment tab), then redeploy."
   );
 }
 
@@ -52,21 +68,25 @@ app.use(express.static(path.join(__dirname, "public")));
 app.use(express.urlencoded({ extended: true }));
 app.use(methodOverride("_method"));
 
-// Only use the Mongo session store when we actually have a DB URL;
-// connect-mongo throws on an undefined mongoUrl and kills the deploy.
+// Only use the Mongo session store with a valid DB URL, and never let
+// store construction kill the process.
 let store;
 if (dbUrl) {
-  store = MongoStore.create({
-    mongoUrl: dbUrl,
-    crypto: {
-      secret: sessionSecret,
-    },
-    touchAfter: 24 * 3600,
-  });
-
-  store.on("error", (err) => {
-    console.log("ERROR IN MONGO SESSION STORE", err);
-  });
+  try {
+    store = MongoStore.create({
+      mongoUrl: dbUrl,
+      crypto: {
+        secret: sessionSecret,
+      },
+      touchAfter: 24 * 3600,
+    });
+    store.on("error", (err) => {
+      console.log("ERROR IN MONGO SESSION STORE", err.message);
+    });
+  } catch (err) {
+    console.log("Mongo session store disabled:", err.message);
+    store = undefined;
+  }
 }
 
 const sessionOptions = {
@@ -97,11 +117,6 @@ app.use((req, res, next) => {
   next();
 });
 
-// Render health check — must not depend on the DB.
-app.get("/healthz", (req, res) => {
-  res.status(200).send("ok");
-});
-
 app.get("/", (req, res) => {
   res.redirect("/listings");
 });
@@ -118,9 +133,8 @@ app.use((err, req, res, next) => {
   res.status(statusCode).render("error.ejs", { message });
 });
 
-// Render assigns the port via PORT; hardcoding 8080 makes the deploy
-// fail its port scan.
+// Render assigns the port via PORT and routes to 0.0.0.0.
 const port = process.env.PORT || 8080;
-app.listen(port, () => {
+app.listen(port, "0.0.0.0", () => {
   console.log(`Server listening on port ${port}`);
 });
