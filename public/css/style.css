@@ -225,3 +225,39 @@ footer .row {
 footer .f-info-links {
   margin-top: 0.5rem; /* Reduced margin above the links section */
 }
+/* ---------- Responsive / mobile fixes ---------- */
+img {
+  max-width: 100%;
+}
+
+@media (max-width: 768px) {
+  .row {
+    margin: 1rem auto;
+  }
+
+  /* Show-page column was col-8 offset-2 at every width — too narrow
+     and off-centre on phones. */
+  .col-8.offset-2 {
+    width: 100%;
+    margin-left: 0;
+    padding: 0 0.5rem;
+  }
+
+  .listing-image {
+    height: 240px;
+  }
+
+  .listing-header {
+    font-size: 1.35rem;
+  }
+
+  .navbar .search-inp {
+    padding: 0.5rem 1rem;
+    width: 100%;
+  }
+
+  .card.col-5 {
+    width: 100%;
+    margin-left: 0 !important;
+  }
+}

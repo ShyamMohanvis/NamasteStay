@@ -27,6 +27,7 @@ const passport = require("passport");
 const LocalStrategy = require("passport-local");
 const User = require("./models/user.js");
 const userRouter = require("./routes/user.js");
+const { seedListingsIfEmpty } = require("./utils/seedListings.js");
 
 // Accept both env names (Render blueprint historically used MONGODB_URI).
 // Only trust values that actually look like a Mongo connection string —
@@ -59,6 +60,13 @@ async function connectDb() {
   try {
     await mongoose.connect(dbUrl, { serverSelectionTimeoutMS: 5000 });
     console.log("connected to DB");
+    // Brand-new cluster = empty listings page. Seed sample listings
+    // once; a no-op when listings already exist. Never crash boot.
+    try {
+      await seedListingsIfEmpty();
+    } catch (seedErr) {
+      console.error("Listing seed failed (app continues):", seedErr.message);
+    }
   } catch (err) {
     console.error("DB connection error:", err.message);
     console.warn(
